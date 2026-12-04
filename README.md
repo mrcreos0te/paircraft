@@ -32,7 +32,7 @@ can differ slightly from `bpe.py`.
 
 ## Build
 
-Requirements: CMake ≥ 3.25, a C++23 compiler (GCC 13+, Clang 17+, MSVC 19.38+).
+Requirements: CMake ≥ 3.25, a C++23 compiler (GCC 14+, Clang 17+, MSVC 19.38+).
 GTest is fetched automatically at configure time.
 
 ### Windows (MSVC)
