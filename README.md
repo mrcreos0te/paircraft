@@ -5,10 +5,25 @@ model pre-training pipelines where corpora routinely exceed available RAM.
 
 ---
 
+## Design
+
+The original Python trainer (`bpe.py`) keeps a node for every byte of the
+corpus - token value, prev/next links and pair positions - about 14 bytes
+per input byte, plus a larger peak during initialisation. Memory grows
+linearly with corpus size, and int32 indices cap it at ~2 GB of text.
+
+paircraft instead streams the memory-mapped corpus once to count unique
+words, then runs BPE on the weighted word list. Memory scales with the
+number of distinct words rather than corpus size: an 8 GB corpus trains
+in ~3–4 GB of RAM.
+
+Trade-off: merges never cross word boundaries (as in GPT-2), so results
+can differ slightly from `bpe.py`.
+
 ## Features
 
-- Memory-mapped training — corpus stays on disk, peak RAM ~3–4 GB for an 8 GB corpus
-- Priority-queue encoder — O(N log N) per chunk instead of naive O(N·M)
+- Memory-mapped training - peak RAM ~3–4 GB for an 8 GB corpus
+- Priority-queue encoder - O(N log N) per chunk instead of naive O(N·M)
 - Binary `.bpec` model format — fast save/load
 - Special token support (`<|endoftext|>` and others)
 - NumPy-compatible `.npy` output (`dtype=int16`)
