@@ -418,8 +418,7 @@ int main(int argc, const char *argv[])
         }
 
         // ── Encode ────────────────────────────────────────────────────────────
-        // Still reads the corpus into RAM for encoding.
-        // TODO: replace with tok.encode_fast() once implemented.
+        
         std::println("Reading '{}' for encoding…", args.input_file.string());
         std::string text = read_file(args.input_file);
         const auto ids = tok.encode_fast(text);
