@@ -43,7 +43,7 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Executables land in `build\Release\exe\`.
+Executables land in `build\Release\`.
 
 ### Linux / macOS
 
@@ -96,8 +96,11 @@ Omit `--output` to print to stdout.
 paircraft_cli --load-model model.bpec --print-longest 20
 
 # Print the first 50 vocab entries (by ID)
-paircraft_cli corpus.txt --load-model model.bpec --print-vocab 50
+paircraft_cli --load-model model.bpec --print-vocab 50
 ```
+
+With a corpus, `--print-vocab` also encodes it and prints compression stats
+before the vocabulary; without one, it only reads the model.
 
 ### All options
 
@@ -110,7 +113,7 @@ Options:
   --save-model FILE   Save trained model to .bpec file after training
   --load-model FILE   Load model from .bpec file instead of training
   --decode            Decode mode: input is .npy tokens, output is text
-  --print-vocab N     Print first N vocab entries after training
+  --print-vocab N     Print first N vocab entries (corpus optional with --load-model)
   --print-longest N   Print N longest tokens from a loaded model
   --help              Show this message
 ```

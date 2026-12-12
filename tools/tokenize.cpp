@@ -6,7 +6,7 @@
 // Options:
 //   --vocab-size N      Vocabulary size (default: 512, minimum: 256)
 //   --output FILE.npy   Write encoded token IDs as NumPy uint16 array (np.load compatible)
-//   --print-vocab N     Print first N vocab entries after training (0 = skip)
+//   --print-vocab N     Print first N vocab entries (corpus optional with --load-model)
 //   --help              Show this message
 //
 // Example:
@@ -16,7 +16,9 @@
 
 #include <charconv>
 #include <chrono>
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -55,7 +57,7 @@ struct Args
                  "  --save-model FILE   Save trained model to binary file after training\n"
                  "  --load-model FILE   Load model from file instead of training\n"
                  "  --decode            Decode mode: input is .npy tokens, output is text\n"
-                 "  --print-vocab N     Print first N vocab entries after training\n"
+                 "  --print-vocab N     Print first N vocab entries (corpus optional with --load-model)\n"
                  "  --print-longest N   Print N longest tokens from a loaded model\n"
                  "  --help              Show this message\n",
                  argv0);
@@ -138,7 +140,8 @@ static Args parse_args(std::span<const char *const> argv)
         }
     }
 
-    if (args.input_file.empty() && args.print_longest == 0 && !args.decode_mode)
+    if (args.input_file.empty() && args.print_longest == 0 && args.print_vocab == 0 &&
+        !args.decode_mode)
     {
         std::println(stderr, "Error: no input file specified.");
         usage(argv[0], 1);
@@ -223,44 +226,11 @@ static void write_tokens_npy(const fs::path &path,
 
 // ── Read .npy token file ──────────────────────────────────────────────────────
 
-// static std::vector<paircraft::TokenId> read_tokens_npy(const fs::path &path)
-// {
-//     std::ifstream f(path, std::ios::binary);
-//     if (!f)
-//         throw std::runtime_error("Cannot open: " + path.string());
-
-//     // magic + version (8 bytes)
-//     uint8_t preamble[8]{};
-//     f.read(reinterpret_cast<char *>(preamble), 8);
-//     if (preamble[0] != 0x93 || std::string_view(reinterpret_cast<char *>(preamble + 1), 5) != "NUMPY")
-//         throw std::runtime_error("Not a NumPy file: " + path.string());
-
-//     // header length (little-endian uint16)
-//     uint8_t hlen_bytes[2]{};
-//     f.read(reinterpret_cast<char *>(hlen_bytes), 2);
-//     const uint16_t header_len = static_cast<uint16_t>(hlen_bytes[0] | (hlen_bytes[1] << 8));
-
-//     // skip the header dict — we trust the file was written by paircraft
-//     std::string header(header_len, '\0');
-//     f.read(header.data(), header_len);
-
-//     // read remaining bytes as int16 token IDs
-//     const auto data_start = f.tellg();
-//     f.seekg(0, std::ios::end);
-//     const auto data_bytes = static_cast<std::size_t>(f.tellg() - data_start);
-//     f.seekg(data_start);
-
-//     if (data_bytes % sizeof(paircraft::TokenId) != 0)
-//         throw std::runtime_error("Token data length not divisible by 2: " + path.string());
-
-//     std::vector<paircraft::TokenId> ids(data_bytes / sizeof(paircraft::TokenId));
-//     f.read(reinterpret_cast<char *>(ids.data()),
-//            static_cast<std::streamsize>(data_bytes));
-//     if (!f)
-//         throw std::runtime_error("Read error: " + path.string());
-
-//     return ids;
-// }
+// Reads a 1-D little-endian integer .npy array of token IDs. The element type
+// is taken from the header's 'descr': paircraft writes '<i2', but files made
+// in Python are often '<i4' or '<i8', so all of these are accepted:
+//   '<i2' / '<u2'  read as-is (int16 bit patterns map onto uint16 IDs)
+//   '<i4' / '<u4' / '<i8' / '<u8'  narrowed, with a range check
 static std::vector<paircraft::TokenId> read_tokens_npy(const fs::path &path)
 {
     std::ifstream f(path, std::ios::binary);
@@ -270,38 +240,96 @@ static std::vector<paircraft::TokenId> read_tokens_npy(const fs::path &path)
     // magic + version (8 bytes)
     uint8_t preamble[8]{};
     f.read(reinterpret_cast<char *>(preamble), 8);
-    if (preamble[0] != 0x93 || std::string_view(reinterpret_cast<char *>(preamble + 1), 5) != "NUMPY")
+    if (!f || preamble[0] != 0x93 ||
+        std::string_view(reinterpret_cast<char *>(preamble + 1), 5) != "NUMPY")
         throw std::runtime_error("Not a NumPy file: " + path.string());
 
-    // header length (little-endian uint16)
-    uint8_t hlen_bytes[2]{};
-    f.read(reinterpret_cast<char *>(hlen_bytes), 2);
-    const uint16_t header_len = static_cast<uint16_t>(hlen_bytes[0] | (hlen_bytes[1] << 8));
+    // header length: uint16 in format 1.x, uint32 in 2.x / 3.x (little-endian)
+    const int major = preamble[6];
+    const int hlen_size = major >= 2 ? 4 : 2;
+    uint8_t hlen_bytes[4]{};
+    f.read(reinterpret_cast<char *>(hlen_bytes), hlen_size);
+    std::size_t header_len = 0;
+    for (int i = hlen_size - 1; i >= 0; --i)
+        header_len = (header_len << 8) | hlen_bytes[i];
 
-    // skip the header dict
     std::string header(header_len, '\0');
-    f.read(header.data(), header_len);
+    f.read(header.data(), static_cast<std::streamsize>(header_len));
+    if (!f)
+        throw std::runtime_error("Truncated NumPy header: " + path.string());
 
-    // read remaining bytes as int32
+    // element type, e.g. {'descr': '<i2', ...}
+    std::string descr;
+    if (const auto key = header.find("'descr'"); key != std::string::npos)
+    {
+        const auto open = header.find('\'', key + 7);
+        const auto close = open == std::string::npos ? open : header.find('\'', open + 1);
+        if (close != std::string::npos)
+            descr = header.substr(open + 1, close - open - 1);
+    }
+    if (header.find("'fortran_order': True") != std::string::npos)
+        throw std::runtime_error("Fortran-ordered arrays are not supported: " + path.string());
+
+    std::size_t elem_size = 0;
+    bool is_signed = false;
+    if (descr == "<i2" || descr == "<u2")
+        elem_size = 2;
+    else if (descr == "<i4" || descr == "<u4")
+        elem_size = 4;
+    else if (descr == "<i8" || descr == "<u8")
+        elem_size = 8;
+    else
+        throw std::runtime_error(std::format(
+            "Unsupported token dtype '{}' in {} (expected <i2, <u2, <i4, <u4, <i8 or <u8)",
+            descr, path.string()));
+    is_signed = descr[1] == 'i';
+
     const auto data_start = f.tellg();
     f.seekg(0, std::ios::end);
     const auto data_bytes = static_cast<std::size_t>(f.tellg() - data_start);
     f.seekg(data_start);
 
-    if (data_bytes % 4 != 0) // each token is 4 bytes in file
-        throw std::runtime_error("Token data length not divisible by 4: " + path.string());
+    if (data_bytes % elem_size != 0)
+        throw std::runtime_error(std::format(
+            "Token data length not divisible by {}: {}", elem_size, path.string()));
 
-    const size_t token_count = data_bytes / 4;
-    std::vector<int32_t> temp(token_count);
-    f.read(reinterpret_cast<char *>(temp.data()), static_cast<std::streamsize>(data_bytes));
-    if (!f)
-        throw std::runtime_error("Read error: " + path.string());
-
-    // convert to 16-bit TokenId (truncate)
+    const std::size_t token_count = data_bytes / elem_size;
     std::vector<paircraft::TokenId> ids(token_count);
-    for (size_t i = 0; i < token_count; ++i)
-        ids[i] = static_cast<paircraft::TokenId>(temp[i]);
 
+    if (elem_size == sizeof(paircraft::TokenId))
+    {
+        // native width: read straight into the result
+        f.read(reinterpret_cast<char *>(ids.data()), static_cast<std::streamsize>(data_bytes));
+        if (!f)
+            throw std::runtime_error("Read error: " + path.string());
+        return ids;
+    }
+
+    // wider types: read in chunks and narrow with a range check
+    constexpr std::size_t kChunk = 1 << 20;
+    std::vector<uint8_t> buf(kChunk * elem_size);
+    for (std::size_t done = 0; done < token_count;)
+    {
+        const std::size_t n = std::min(kChunk, token_count - done);
+        f.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(n * elem_size));
+        if (!f)
+            throw std::runtime_error("Read error: " + path.string());
+
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            uint64_t raw = 0;
+            std::memcpy(&raw, buf.data() + i * elem_size, elem_size);
+            int64_t v = static_cast<int64_t>(raw);
+            if (is_signed && elem_size == 4)
+                v = static_cast<int32_t>(static_cast<uint32_t>(raw));
+            if (v < 0 || v > 0xFFFF || (!is_signed && raw > 0xFFFF))
+                throw std::runtime_error(std::format(
+                    "Token at index {} out of range ({}): {}", done + i,
+                    is_signed ? std::to_string(v) : std::to_string(raw), path.string()));
+            ids[done + i] = static_cast<paircraft::TokenId>(v);
+        }
+        done += n;
+    }
     return ids;
 }
 
@@ -359,13 +387,27 @@ int main(int argc, const char *argv[])
             return 0;
         }
 
-        // ── Print longest vocab entries ───────────────────────────────────────
-        if (args.print_longest > 0)
+        // ── Inspect a loaded model (no corpus needed) ─────────────────────────
+        // --print-longest always takes this path; --print-vocab does when no
+        // corpus is given (with a corpus it runs after encoding, see below).
+        if (args.print_longest > 0 || (args.print_vocab > 0 && args.input_file.empty()))
         {
             if (args.load_model_file.empty())
-                throw std::invalid_argument("--print-longest requires --load-model");
+                throw std::invalid_argument(args.print_longest > 0
+                                                ? "--print-longest requires --load-model"
+                                                : "--print-vocab without a corpus requires --load-model");
 
             const auto tok = paircraft::BPETokenizer::load(args.load_model_file);
+
+            if (args.print_vocab > 0)
+            {
+                std::println("── Vocabulary (first {} entries) ──────────────────",
+                             args.print_vocab);
+                tok.print_vocab(args.print_vocab);
+                if (args.print_longest == 0)
+                    return 0;
+                std::println();
+            }
 
             // collect all vocab entries, sort by byte length descending
             using Entry = std::pair<std::size_t, std::string>; // (len, text)
