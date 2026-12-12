@@ -72,8 +72,15 @@ namespace paircraft
         /// The corpus file is mapped into virtual address space; only the
         /// pair-frequency table lives in RAM — handles 16 GB+ corpora.
         /// Complexity: O(N + M · k · log P)
+        ///
+        /// `special_tokens` are cut out of the corpus before words are counted,
+        /// so their text never contributes merges; the text on either side of
+        /// one is pre-tokenized independently. After training they are
+        /// registered with the ids directly after the learned vocabulary, in
+        /// the order given. `vocab_size` is the total, special tokens included.
         void train_from_file(const std::filesystem::path &corpus_path,
-                             int vocab_size);
+                             int vocab_size,
+                             std::span<const std::string_view> special_tokens = {});
 
         // ── Encoding ─────────────────────────────────────────────────────────────
 

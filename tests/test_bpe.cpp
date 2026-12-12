@@ -170,6 +170,57 @@ TEST(BPETokenizerTest, TrainFromFileThrowsOnMissingFile) {
                  std::runtime_error);
 }
 
+namespace {
+    // Writes `text` to a file in the temp dir and returns its path.
+    std::filesystem::path write_temp(const std::string& name, std::string_view text) {
+        const auto path = std::filesystem::temp_directory_path() / name;
+        std::ofstream(path, std::ios::binary) << text;
+        return path;
+    }
+}
+
+TEST(BPETokenizerTest, TrainFromFileSkipsSpecialTokens) {
+    // The special token is by far the most frequent byte sequence; without
+    // skipping, merges of "<|", "|>", "endoftext" etc. would be learned.
+    std::string corpus;
+    for (int i = 0; i < 200; ++i)
+        corpus += "the cat sat.<|endoftext|>\n";
+    const auto path = write_temp("paircraft_special.txt", corpus);
+    constexpr std::string_view specials[] = {"<|endoftext|>"};
+
+    BPETokenizer tok;
+    tok.train_from_file(path, 300, specials);
+    std::filesystem::remove(path);
+
+    for (const auto& [id, bytes] : tok.vocab()) {
+        if (id < 256) continue;
+        const std::string s(bytes.begin(), bytes.end());
+        EXPECT_EQ(s.find_first_of("<|>"), std::string::npos)
+            << "learned token " << id << " = '" << s << "' contains special-token text";
+        EXPECT_EQ(s.find("ext"), std::string::npos)
+            << "learned token " << id << " = '" << s << "' contains special-token text";
+    }
+    ASSERT_EQ(tok.special_tokens().size(), 1u);
+    EXPECT_EQ(tok.special_tokens().at("<|endoftext|>"),
+              static_cast<TokenId>(tok.vocab_size()));
+}
+
+TEST(BPETokenizerTest, TrainFromFileVocabSizeIncludesSpecials) {
+    std::string corpus;
+    for (int i = 0; i < 500; ++i)
+        corpus += "abcdefghij klmnopqrst uvwxyz " + std::to_string(i) + " <|endoftext|>";
+    const auto path = write_temp("paircraft_special_size.txt", corpus);
+    constexpr std::string_view specials[] = {"<|endoftext|>"};
+
+    BPETokenizer tok;
+    tok.train_from_file(path, 280, specials);
+    EXPECT_EQ(tok.vocab_size() + tok.special_tokens().size(), 280u);
+
+    BPETokenizer too_small;
+    EXPECT_THROW(too_small.train_from_file(path, 256, specials), std::invalid_argument);
+    std::filesystem::remove(path);
+}
+
 // ── encode_fast (placeholder) ─────────────────────────────────────────────────
 
 TEST_F(TinyTokenizer, EncodeFastThrowsUntilImplemented) {

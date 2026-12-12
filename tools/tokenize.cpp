@@ -436,8 +436,6 @@ int main(int argc, const char *argv[])
         static constexpr std::string_view kSpecialTokens[] = {
             "<|endoftext|>",
         };
-        static constexpr int kNumSpecial =
-            static_cast<int>(std::size(kSpecialTokens));
 
         // ── Train or load ─────────────────────────────────────────────────────
         paircraft::BPETokenizer tok;
@@ -447,14 +445,9 @@ int main(int argc, const char *argv[])
         }
         else
         {
-            // Train (vocab_size - kNumSpecial) BPE merges so that after
-            // registering special tokens the total equals args.vocab_size.
-            tok.train_from_file(args.input_file, args.vocab_size - kNumSpecial);
-            const auto base_id =
-                static_cast<paircraft::TokenId>(tok.vocab_size());
-            for (int i = 0; i < kNumSpecial; ++i)
-                tok.add_special_token(kSpecialTokens[i],
-                                      static_cast<paircraft::TokenId>(base_id + i));
+            // Special tokens are skipped while counting words and registered
+            // after training; args.vocab_size is the total, specials included.
+            tok.train_from_file(args.input_file, args.vocab_size, kSpecialTokens);
             if (!args.save_model_file.empty())
                 tok.save(args.save_model_file);
         }

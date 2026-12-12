@@ -33,7 +33,8 @@ can differ slightly from `bpe.py`.
 ## Build
 
 Requirements: CMake ≥ 3.25, a C++23 compiler (GCC 14+, Clang 17+, MSVC 19.38+).
-GTest is fetched automatically at configure time.
+GTest is fetched automatically at configure time; pass `-DPAIRCRAFT_BUILD_TESTS=OFF`
+to skip the tests (and the download) when you only need the library and CLI.
 
 ### Windows (MSVC)
 
@@ -65,7 +66,9 @@ Executables land in `build/`.
 paircraft_cli corpus.txt --vocab-size 50176 --save-model model.bpec
 ```
 
-`<|endoftext|>` is automatically registered as a special token. The training
+`<|endoftext|>` is automatically registered as a special token. Its
+occurrences in the corpus are skipped while counting words, so it adds no
+merges, and text on either side of it is pre-tokenized separately. The training
 loop reserves one vocab slot for it, so the final vocab size equals exactly
 `--vocab-size`.
 

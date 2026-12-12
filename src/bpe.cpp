@@ -273,9 +273,17 @@ namespace paircraft
     // ── BPETokenizer::train_from_file (memory-mapped, incremental) ───────────────
 
     void BPETokenizer::train_from_file(const std::filesystem::path &corpus_path,
-                                       int vocab_size)
+                                       int vocab_size,
+                                       std::span<const std::string_view> special_tokens)
     {
-        assert(vocab_size >= 256);
+        for (const auto sv : special_tokens)
+            if (sv.empty())
+                throw std::invalid_argument("train_from_file: empty special token");
+        const int num_special = static_cast<int>(special_tokens.size());
+        if (vocab_size - num_special < 256)
+            throw std::invalid_argument(std::format(
+                "train_from_file: vocab_size {} leaves fewer than 256 ids after {} special tokens",
+                vocab_size, num_special));
 
         // ── Stage 1: count word frequencies ──────────────────────────────────────
         // Stream the mmap'd corpus once. Split into words (see below).
@@ -302,26 +310,65 @@ namespace paircraft
         auto is_word_byte = [&](uint8_t c)
         { return c != ' ' && !is_other_ws(c) && !std::ispunct(c); };
 
-        const std::size_t n = bytes.size();
-        for (std::size_t i = 0; i < n;)
+        // Counts the words of bytes[from, n). Called once per stretch of text
+        // between special tokens, so no word spans a special token.
+        auto count_words = [&](std::size_t from, std::size_t n)
         {
-            const std::size_t start = i;
-            const uint8_t c = bytes[i];
-            if (is_word_byte(c))
+            for (std::size_t i = from; i < n;)
             {
-                while (i < n && is_word_byte(bytes[i]))
+                const std::size_t start = i;
+                const uint8_t c = bytes[i];
+                if (is_word_byte(c))
+                {
+                    while (i < n && is_word_byte(bytes[i]))
+                        ++i;
+                }
+                else
+                {
+                    ++i; // single space, tab/CR/LF, or punctuation byte
+                }
+                // glue one trailing space (not to a space or tab/CR/LF)
+                if (c != ' ' && !is_other_ws(c) && i < n && bytes[i] == ' ')
                     ++i;
+                ++word_freq[std::string(reinterpret_cast<const char *>(&bytes[start]),
+                                        i - start)];
             }
-            else
+        };
+
+        // Cut special tokens out: count the text between them, never the
+        // tokens themselves. next_at[k] caches where special k next occurs.
+        const std::string_view text(reinterpret_cast<const char *>(bytes.data()),
+                                    bytes.size());
+        std::vector<std::size_t> next_at(special_tokens.size());
+        for (std::size_t k = 0; k < special_tokens.size(); ++k)
+            next_at[k] = text.find(special_tokens[k]);
+        std::size_t num_skipped = 0;
+        for (std::size_t pos = 0;;)
+        {
+            // earliest match at or after pos; longest token wins a tie
+            std::size_t best = std::string_view::npos, best_len = 0;
+            for (std::size_t k = 0; k < special_tokens.size(); ++k)
             {
-                ++i; // single space, tab/CR/LF, or punctuation byte
+                if (next_at[k] != std::string_view::npos && next_at[k] < pos)
+                    next_at[k] = text.find(special_tokens[k], pos);
+                const std::size_t len = special_tokens[k].size();
+                if (next_at[k] < best || (next_at[k] == best && best != std::string_view::npos && len > best_len))
+                {
+                    best = next_at[k];
+                    best_len = len;
+                }
             }
-            // glue one trailing space (not to a space or tab/CR/LF)
-            if (c != ' ' && !is_other_ws(c) && i < n && bytes[i] == ' ')
-                ++i;
-            ++word_freq[std::string(reinterpret_cast<const char *>(&bytes[start]),
-                                    i - start)];
+            if (best == std::string_view::npos)
+            {
+                count_words(pos, text.size());
+                break;
+            }
+            count_words(pos, best);
+            pos = best + best_len;
+            ++num_skipped;
         }
+        if (!special_tokens.empty())
+            std::println("Stage 1: skipped {:L} special-token occurrences", num_skipped);
 
         std::println("Stage 1: {:L} unique words  ({:L} bytes scanned)  [peak {} MB]",
                      word_freq.size(), bytes.size(), peak_rss_mb());
@@ -423,7 +470,9 @@ namespace paircraft
         //   c. Record the merge in merges_ and vocab_.
 
         init_byte_vocab();
-        const int num_merges = vocab_size - 256;
+        special_tokens_.clear();
+        special_token_ids_.clear();
+        const int num_merges = vocab_size - num_special - 256;
         merges_.reserve(num_merges);
 
         const auto t0 = std::chrono::steady_clock::now();
@@ -535,8 +584,14 @@ namespace paircraft
             }
         }
 
-        std::println("BPE training done. Vocab size: {}  ({:.1f}s)",
-                     vocab_.size(), elapsed_since(t0));
+        // Special tokens take the ids right after the learned vocabulary
+        // (fewer than requested if training stopped early).
+        const auto base_id = static_cast<TokenId>(vocab_.size());
+        for (int k = 0; k < num_special; ++k)
+            add_special_token(special_tokens[k], static_cast<TokenId>(base_id + k));
+
+        std::println("BPE training done. Vocab size: {} + {} special  ({:.1f}s)",
+                     vocab_.size(), num_special, elapsed_since(t0));
     }
 
     // ── BPETokenizer::add_special_token ──────────────────────────────────────────
