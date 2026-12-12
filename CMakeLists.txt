@@ -20,17 +20,6 @@ else()
     # POSIX mmap needs nothing extra; large-file support is default on 64-bit
 endif()
 
-# ── GTest (fetched at configure time) ────────────────────────────────────────
-include(FetchContent)
-FetchContent_Declare(
-    googletest
-    URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-)
-# Prevent GTest from overriding our compiler/linker settings on Windows
-set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(googletest)
-
 # ── CLI executable ───────────────────────────────────────────────────────────
 add_executable(paircraft_cli
     tools/tokenize.cpp
@@ -38,5 +27,21 @@ add_executable(paircraft_cli
 target_link_libraries(paircraft_cli PRIVATE paircraft)
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
-enable_testing()
-add_subdirectory(tests)
+# GoogleTest is downloaded at configure time, so builds that only need the
+# CLI can turn this off: -DPAIRCRAFT_BUILD_TESTS=OFF
+option(PAIRCRAFT_BUILD_TESTS "Build the unit tests (downloads GoogleTest)" ON)
+
+if(PAIRCRAFT_BUILD_TESTS)
+    include(FetchContent)
+    FetchContent_Declare(
+        googletest
+        URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    # Prevent GTest from overriding our compiler/linker settings on Windows
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+
+    enable_testing()
+    add_subdirectory(tests)
+endif()
