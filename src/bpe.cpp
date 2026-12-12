@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <format>
@@ -277,7 +278,7 @@ namespace paircraft
         assert(vocab_size >= 256);
 
         // ── Stage 1: count word frequencies ──────────────────────────────────────
-        // Stream the mmap'd corpus once. Split on ASCII whitespace.
+        // Stream the mmap'd corpus once. Split into words (see below).
         // Each unique word string maps to its total occurrence count.
         // Peak RAM here: only the word-frequency table (no corpus copy).
 
@@ -291,32 +292,35 @@ namespace paircraft
 
         std::println("after freq alloc: [peak {} MB]", peak_rss_mb());
 
-        const char *word_start = nullptr;
-        for (std::size_t i = 0; i <= bytes.size(); ++i)
-        {
-            const bool is_ws = (i == bytes.size()) ||
-                               bytes[i] == ' ' || bytes[i] == '\t' ||
-                               bytes[i] == '\n' || bytes[i] == '\r';
-            const bool is_punct = !is_ws && std::ispunct(bytes[i]);
+        // Pre-tokenization: a word is a run of non-space, non-punctuation bytes;
+        // each punctuation byte is its own word; tab/CR/LF are their own words.
+        // A single ' ' directly after a word or punctuation byte is glued to its
+        // end ("dog ", ", "), so spaces don't become standalone tokens.
+        // Extra spaces (runs, or leading) remain standalone " " words.
+        auto is_other_ws = [](uint8_t c)
+        { return c == '\t' || c == '\n' || c == '\r'; };
+        auto is_word_byte = [&](uint8_t c)
+        { return c != ' ' && !is_other_ws(c) && !std::ispunct(c); };
 
-            if (is_ws || is_punct)
+        const std::size_t n = bytes.size();
+        for (std::size_t i = 0; i < n;)
+        {
+            const std::size_t start = i;
+            const uint8_t c = bytes[i];
+            if (is_word_byte(c))
             {
-                // emit accumulated alphabetic word
-                if (word_start)
-                {
-                    ++word_freq[std::string(word_start,
-                                            reinterpret_cast<const char *>(&bytes[i]))];
-                    word_start = nullptr;
-                }
-                // emit punctuation as its own word type
-                if (is_punct)
-                    ++word_freq[std::string(1, static_cast<char>(bytes[i]))];
+                while (i < n && is_word_byte(bytes[i]))
+                    ++i;
             }
             else
             {
-                if (!word_start)
-                    word_start = reinterpret_cast<const char *>(&bytes[i]);
+                ++i; // single space, tab/CR/LF, or punctuation byte
             }
+            // glue one trailing space (not to a space or tab/CR/LF)
+            if (c != ' ' && !is_other_ws(c) && i < n && bytes[i] == ' ')
+                ++i;
+            ++word_freq[std::string(reinterpret_cast<const char *>(&bytes[start]),
+                                    i - start)];
         }
 
         std::println("Stage 1: {:L} unique words  ({:L} bytes scanned)  [peak {} MB]",
