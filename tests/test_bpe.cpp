@@ -221,22 +221,6 @@ TEST(BPETokenizerTest, TrainFromFileVocabSizeIncludesSpecials) {
     std::filesystem::remove(path);
 }
 
-// ── encode_fast (placeholder) ─────────────────────────────────────────────────
-
-TEST_F(TinyTokenizer, EncodeFastThrowsUntilImplemented) {
-    EXPECT_THROW(tok_.encode_fast("aaabdaaabac"), std::logic_error);
-}
-
-// ── save / load (placeholder) ─────────────────────────────────────────────────
-
-TEST_F(TinyTokenizer, SaveThrowsUntilImplemented) {
-    EXPECT_THROW(tok_.save("tok.bin"), std::logic_error);
-}
-
-TEST(BPETokenizerTest, LoadThrowsUntilImplemented) {
-    EXPECT_THROW(BPETokenizer::load("tok.bin"), std::logic_error);
-}
-
 // ── PairHash sanity ───────────────────────────────────────────────────────────
 
 TEST(PairHashTest, SamePairSameHash) {
